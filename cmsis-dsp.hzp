@@ -1,0 +1,66 @@
+<!DOCTYPE CrossStudio_Project_File>
+<solution Name="cmsis-dsp" target="8" version="2">
+  <project Name="cmsis-dsp">
+    <configuration
+      Name="Common"
+      c_only_additional_options="-Wall;-Wextra;-Wsign-compare;-Wdouble-promotion"
+      c_user_include_directories="$(PackagesDir)/CMSIS_5/CMSIS/Core/Include;$(ProjectDir)/src/Include;$(ProjectDir)/src/PrivateInclude;$(ProjectDir)/../inc"
+      project_directory=""
+      project_type="Library" />
+    <configuration
+      Name="Release"
+      c_only_additional_options="-ffast-math"
+      gcc_optimization_level="Level 3" />
+    <folder Name="src">
+      <file
+        Name="BasicMathFunctions.c"
+        file_name="src/Source/BasicMathFunctions/BasicMathFunctions.c" />
+      <file
+        Name="BayesFunctions.c"
+        file_name="src/Source/BayesFunctions/BayesFunctions.c" />
+      <file Name="cmsis-dsp-test.c" file_name="src/Source/cmsis-dsp-test.c" />
+      <file
+        Name="CommonTables.c"
+        file_name="src/Source/CommonTables/CommonTables.c" />
+      <file
+        Name="ComplexMathFunctions.c"
+        file_name="src/Source/ComplexMathFunctions/ComplexMathFunctions.c" />
+      <file
+        Name="ControllerFunctions.c"
+        file_name="src/Source/ControllerFunctions/ControllerFunctions.c" />
+      <file
+        Name="DistanceFunctions.c"
+        file_name="src/Source/DistanceFunctions/DistanceFunctions.c" />
+      <file
+        Name="FastMathFunctions.c"
+        file_name="src/Source/FastMathFunctions/FastMathFunctions.c" />
+      <file
+        Name="FilteringFunctions.c"
+        file_name="src/Source/FilteringFunctions/FilteringFunctions.c" />
+      <file
+        Name="InterpolationFunctions.c"
+        file_name="src/Source/InterpolationFunctions/InterpolationFunctions.c" />
+      <file
+        Name="MatrixFunctions.c"
+        file_name="src/Source/MatrixFunctions/MatrixFunctions.c" />
+      <file
+        Name="QuaternionMathFunctions.c"
+        file_name="src/Source/QuaternionMathFunctions/QuaternionMathFunctions.c" />
+      <file
+        Name="StatisticsFunctions.c"
+        file_name="src/Source/StatisticsFunctions/StatisticsFunctions.c" />
+      <file
+        Name="SupportFunctions.c"
+        file_name="src/Source/SupportFunctions/SupportFunctions.c" />
+      <file
+        Name="SVMFunctions.c"
+        file_name="src/Source/SVMFunctions/SVMFunctions.c" />
+      <file
+        Name="TransformFunctions.c"
+        file_name="src/Source/TransformFunctions/TransformFunctions.c" />
+      <file
+        Name="WindowFunctions.c"
+        file_name="src/Source/WindowFunctions/WindowFunctions.c" />
+    </folder>
+  </project>
+</solution>
