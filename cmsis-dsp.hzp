@@ -4,7 +4,7 @@
     <configuration
       Name="Common"
       c_only_additional_options="-Wall;-Wextra;-Wsign-compare;-Wdouble-promotion"
-      c_user_include_directories="$(PackagesDir)/CMSIS_5/CMSIS/Core/Include;$(ProjectDir)/src/Include;$(ProjectDir)/src/PrivateInclude;$(ProjectDir)/../inc"
+      c_user_include_directories="$(PackagesDir)/CMSIS_5/CMSIS/Core/Include;$(ProjectDir)/src/Include;$(ProjectDir)/src/PrivateInclude;$(ProjectDir)/../inc;$(ProjectDir)/../sys/src;$(ProjectDir)/../freertos/src/inc"
       project_directory=""
       project_type="Library" />
     <configuration

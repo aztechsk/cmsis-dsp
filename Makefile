@@ -33,7 +33,9 @@ USER_INCLUDES := \
 	-I$(CMSIS5_INC) \
 	-I$(TOP)/cmsis-dsp/src/Include \
 	-I$(TOP)/cmsis-dsp/src/PrivateInclude \
-	-I$(TOP)/inc
+	-I$(TOP)/inc \
+	-I$(TOP)/sys/src \
+	-I$(TOP)/freertos/src/inc
 
 WARNINGS := \
 	-Wall \

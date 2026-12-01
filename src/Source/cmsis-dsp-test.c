@@ -22,6 +22,111 @@
 #define DOT_MAX_BLOCKSIZE 32
 #define DOT_DELTA (0.000001f)
 
+#ifndef CMSIS_DSP_RADAR_TEST
+#if defined(__ARM_ARCH_7EM__)
+#define CMSIS_DSP_RADAR_TEST 1
+#else
+#define CMSIS_DSP_RADAR_TEST 0
+#endif
+#endif
+
+#if CMSIS_DSP_RADAR_TEST == 1
+#if defined(ARM_MATH_NEON) || defined(ARM_MATH_MVEI) || defined(ARM_MATH_MVEF)
+#error "Radar test requires the scalar Cortex-M CMSIS-DSP buffer layout"
+#endif
+#include "msgconf.h"
+
+#ifndef CMSIS_DSP_RADAR_BENCH
+#define CMSIS_DSP_RADAR_BENCH 1
+#endif
+
+#ifndef CMSIS_DSP_RADAR_PIPE_TEST
+#define CMSIS_DSP_RADAR_PIPE_TEST 1
+#endif
+
+#if CMSIS_DSP_RADAR_BENCH == 1 || CMSIS_DSP_RADAR_PIPE_TEST == 1
+#include <FreeRTOS.h>
+#include <task.h>
+#endif
+
+#if CMSIS_DSP_RADAR_BENCH == 1
+#define RADAR_BENCH_MIN_TICKS 20U
+#define RADAR_BENCH_FIRST_REP 64U
+#define RADAR_BENCH_MAX_REP 4096U
+
+enum radar_bench_op {
+	RADAR_BENCH_F32,
+	RADAR_BENCH_Q31,
+	RADAR_BENCH_Q15,
+	RADAR_BENCH_MAG,
+	RADAR_BENCH_SQ,
+	RADAR_BENCH_POWER
+};
+#endif
+
+#define RADAR_N 512U
+#define RADAR_ON_BIN8 (37U * 8U)
+#define RADAR_OFF_BIN8 (RADAR_ON_BIN8 + 3U)
+
+#if CMSIS_DSP_RADAR_PIPE_TEST == 1
+#ifndef CMSIS_DSP_RADAR_PIPE_REPORT_DELAY_MS
+#define CMSIS_DSP_RADAR_PIPE_REPORT_DELAY_MS 100U
+#endif
+
+#define PIPE_FIRST 12U
+#define PIPE_LAST 63U
+#define PIPE_Q31_SCALE 262144
+
+enum pipe_mode {
+	PIPE_F32,
+	PIPE_Q15_MAG,
+	PIPE_Q15_POWER,
+	PIPE_Q31_POWER
+};
+
+struct pipe_case {
+	const char *name;
+	int amp_a;
+	int amp_b;
+	unsigned int bin_a;
+	unsigned int bin_b;
+	int noise;
+};
+#endif
+
+struct radar_fft {
+	arm_rfft_instance_q15 q15;
+	arm_rfft_instance_q31 q31;
+	arm_rfft_fast_instance_f32 f32;
+};
+
+enum radar_kind {
+	RADAR_ZERO,
+	RADAR_DC,
+	RADAR_IMPULSE,
+	RADAR_NYQUIST,
+	RADAR_TONE
+};
+
+struct radar_result {
+	unsigned int peak_f;
+	unsigned int peak_31;
+	unsigned int peak_15;
+	unsigned int peak_mag;
+	float err15;
+	float err31;
+	uint32_t hash;
+	int bad;
+};
+
+struct radar_case {
+	const char *name;
+	enum radar_kind kind;
+	int amp;
+	unsigned int bin8;
+};
+#endif
+
 static const float32_t sin_cos_testInput_f32[SIN_COS_MAX_BLOCKSIZE] = {
 -1.244916875853235400,  -4.793533929171324800,   0.360705030233248850,   0.827929644170887320,
 -3.299532218312426900,   3.427441903227623800,   3.422401784294607700,  -0.108308165334010680,
@@ -39,8 +144,47 @@ static const float32_t sin_cos_testRefOutput_f32 = 1.000000000;
 Test Input signal contains 10KHz signal + Uniformly distributed white noise
 ** ----------------------------------------------------------------------*/
 
-static float32_t fft_bin_testInput_f32_10khz[FFT_BIN_TEST_LENGTH_SAMPLES] =
-{
+static union {
+	float32_t legacy[FFT_BIN_TEST_LENGTH_SAMPLES];
+#if CMSIS_DSP_RADAR_TEST == 1
+	struct {
+		q15_t in[RADAR_N];
+		q15_t out[2 * RADAR_N];
+		q15_t mag[RADAR_N / 2 + 1];
+		q15_t sq[RADAR_N / 2 + 1];
+		uint32_t power[RADAR_N / 2 + 1];
+	} q15;
+	struct {
+		q31_t in[RADAR_N];
+		q31_t out[2 * RADAR_N];
+	} q31;
+	struct {
+		float32_t in[RADAR_N];
+		float32_t out[RADAR_N];
+	} f32;
+#if CMSIS_DSP_RADAR_PIPE_TEST == 1
+	union {
+		struct {
+			q15_t in[RADAR_N];
+			q15_t out[2 * RADAR_N];
+			q15_t win[RADAR_N];
+			q15_t mag[RADAR_N / 2];
+		} q15;
+		struct {
+			q31_t in[RADAR_N];
+			q31_t out[2 * RADAR_N];
+			q31_t win[RADAR_N];
+		} q31;
+		struct {
+			float32_t in[RADAR_N];
+			float32_t out[RADAR_N];
+			float32_t win[RADAR_N];
+		} f32;
+	} pipe;
+#endif
+#endif
+} radar_buf = {
+.legacy = {
 -0.865129623056441, 	0.000000000000000, 	-2.655020678073846, 	0.000000000000000, 	0.600664612949661, 	0.000000000000000, 	0.080378093886515, 	0.000000000000000,
 -2.899160484012034, 	0.000000000000000, 	2.563004262857762, 	0.000000000000000, 	3.078328403304206, 	0.000000000000000, 	0.105906778385130, 	0.000000000000000,
 0.048366940168201, 	0.000000000000000, 	-0.145696461188734, 	0.000000000000000, 	-0.023417155362879, 	0.000000000000000, 	2.127729174988954, 	0.000000000000000,
@@ -297,9 +441,43 @@ static float32_t fft_bin_testInput_f32_10khz[FFT_BIN_TEST_LENGTH_SAMPLES] =
 -1.672949529066915, 	0.000000000000000, 	-1.620990298572947, 	0.000000000000000, 	-1.085103073196045, 	0.000000000000000, 	0.738606361195386, 	0.000000000000000,
 -2.097831202853255, 	0.000000000000000, 	2.711952282071310, 	0.000000000000000, 	1.498539238246888, 	0.000000000000000, 	1.317457282535915, 	0.000000000000000,
 -0.302765938349717, 	0.000000000000000, 	-0.044623707947201, 	0.000000000000000, 	2.337405215062395, 	0.000000000000000, 	-3.980689173859100, 	0.000000000000000,
+}
 };
 
-static float32_t fft_bin_testOutput[FFT_BIN_TEST_LENGTH_SAMPLES / 2];
+static union {
+	float32_t legacy[FFT_BIN_TEST_LENGTH_SAMPLES / 2];
+#if CMSIS_DSP_RADAR_TEST == 1
+	struct {
+		q15_t samples[RADAR_N];
+		union {
+			float32_t spectrum[RADAR_N + 2];
+#if CMSIS_DSP_RADAR_BENCH == 1
+			q31_t bench_q31[RADAR_N];
+			float32_t bench_f32[RADAR_N];
+#endif
+		};
+		struct radar_fft fft;
+		struct radar_result result;
+	} data;
+#if CMSIS_DSP_RADAR_PIPE_TEST == 1
+	struct {
+		uint16_t raw[RADAR_N];
+		union {
+			uint64_t u[RADAR_N / 2];
+			q31_t m[RADAR_N / 2];
+			float32_t f[RADAR_N / 2];
+		} acc;
+		uint64_t ref[PIPE_LAST - PIPE_FIRST + 1];
+		struct radar_fft fft;
+	} pipe;
+#endif
+#endif
+} radar_ref;
+
+#if CMSIS_DSP_RADAR_TEST == 1
+_Static_assert(sizeof(radar_buf) == FFT_BIN_TEST_LENGTH_SAMPLES * sizeof(float32_t), "radar work buffer grew");
+_Static_assert(sizeof(radar_ref) == FFT_BIN_TEST_LENGTH_SAMPLES / 2 * sizeof(float32_t), "radar ref buffer grew");
+#endif
 
 static float32_t dot_srcA_buf_f32[DOT_MAX_BLOCKSIZE] =
 {
@@ -338,9 +516,15 @@ static float32_t dot_srcB_buf_f32[DOT_MAX_BLOCKSIZE] =
 static float32_t refDotProdOut = 5.9273644806352142;
 static float32_t dot_multOutput[DOT_MAX_BLOCKSIZE];
 
-static int arm_sin_cos_test();
-static int arm_fft_bin_test(void);
-static int arm_dotprod_test(void);
+static NO_INLINE int arm_sin_cos_test(void);
+static NO_INLINE int arm_fft_bin_test(void);
+static NO_INLINE int arm_dotprod_test(void);
+#if CMSIS_DSP_RADAR_TEST == 1
+static NO_INLINE int radar_fft_test(void);
+#if CMSIS_DSP_RADAR_PIPE_TEST == 1
+static NO_INLINE int pipe_test(void);
+#endif
+#endif
 
 /**
  * cmsis_dsp_test
@@ -358,13 +542,21 @@ int cmsis_dsp_test(void)
 	if ((ret = arm_dotprod_test())) {
 		return (ret);
 	}
+#if CMSIS_DSP_RADAR_TEST == 1
+	ret = radar_fft_test();
+#if CMSIS_DSP_RADAR_PIPE_TEST == 1
+	if (!ret) {
+		ret = pipe_test();
+	}
+#endif
+#endif
 	return (ret);
 }
 
 /**
  * arm_sin_cos_test
  */
-static int arm_sin_cos_test()
+static NO_INLINE int arm_sin_cos_test(void)
 {
 	float32_t testOutput = 0;
 	float32_t cosOutput = 0;
@@ -397,7 +589,7 @@ static int arm_sin_cos_test()
 /**
  * arm_fft_bin_test
  */
-static int arm_fft_bin_test(void)
+static NO_INLINE int arm_fft_bin_test(void)
 {
 	uint32_t fftSize = 1024;
 	uint32_t ifftFlag = 0;
@@ -408,14 +600,16 @@ static int arm_fft_bin_test(void)
 	arm_status status;
 	float32_t maxValue;
 
-	status = ARM_MATH_SUCCESS;
 	status = arm_cfft_init_1024_f32(&varInstCfftF32);
+	if (status != ARM_MATH_SUCCESS) {
+		return (-2);
+	}
 	/* Process the data through the CFFT/CIFFT module */
-	arm_cfft_f32(&varInstCfftF32, fft_bin_testInput_f32_10khz, ifftFlag, doBitReverse);
+	arm_cfft_f32(&varInstCfftF32, radar_buf.legacy, ifftFlag, doBitReverse);
 	/* Process the data through the Complex Magnitude Module for calculating the magnitude at each bin */
-	arm_cmplx_mag_f32(fft_bin_testInput_f32_10khz, fft_bin_testOutput, fftSize);
+	arm_cmplx_mag_f32(radar_buf.legacy, radar_ref.legacy, fftSize);
 	/* Calculates maxValue and returns corresponding BIN value */
-	arm_max_f32(fft_bin_testOutput, fftSize, &maxValue, &testIndex);
+	arm_max_f32(radar_ref.legacy, fftSize, &maxValue, &testIndex);
 	status = (testIndex != refIndex) ? ARM_MATH_TEST_FAILURE : ARM_MATH_SUCCESS;
 	if (status != ARM_MATH_SUCCESS) {
 		return (-2);
@@ -426,7 +620,7 @@ static int arm_fft_bin_test(void)
 /**
  * arm_dotprod_test
  */
-static int arm_dotprod_test(void)
+static NO_INLINE int arm_dotprod_test(void)
 {
 	float32_t testOutput = 0;
 	arm_status status;
@@ -447,4 +641,848 @@ static int arm_dotprod_test(void)
 	}
 	return (0);
 }
+
+#if CMSIS_DSP_RADAR_TEST == 1
+/**
+ * radar_make_input
+ */
+static NO_INLINE uint32_t radar_make_input(unsigned int n, const struct radar_case *test, unsigned int phase)
+{
+	q15_t *samples = radar_ref.data.samples;
+	uint32_t hash = 2166136261U;
+	int32_t sum = 0;
+
+	for (unsigned int i = 0; i < n; i++) {
+		int32_t v = 0;
+		switch (test->kind) {
+		case RADAR_ZERO :
+			break;
+		case RADAR_DC :
+			v = 8192;
+			break;
+		case RADAR_IMPULSE :
+			v = i == 0 ? 32767 : 0;
+			break;
+		case RADAR_NYQUIST :
+			v = i & 1U ? -8192 : 8192;
+			break;
+		case RADAR_TONE :
+			/* Phase is in turns/32768; bin8 represents eighths of a bin. */
+			v = arm_cos_q15((q15_t) ((i * (test->bin8 * 4096U / n) + phase) & 0x7fffU));
+			v = 2048 + ((v * test->amp + 16384) >> 15);
+			break;
+		}
+		samples[i] = (q15_t) v;
+		sum += v;
+	}
+	if (test->kind == RADAR_TONE) {
+		int32_t avg = sum / (int32_t) n;
+		for (unsigned int i = 0; i < n; i++) {
+			float w = 0.54F - 0.46F * cosf(2.0F * 3.14159265F * i / (n - 1));
+			q15_t win = (q15_t) (w * 32767.0F);
+			int32_t v = (samples[i] - avg) * 8;
+			samples[i] = (q15_t) ((v * win + (1 << 14)) >> 15);
+		}
+	}
+	for (unsigned int i = 0; i < n; i++) {
+		/* Hash numeric Q15 words, independent of byte order. */
+		hash = (hash ^ (uint16_t) samples[i]) * 16777619U;
+	}
+	return (hash);
+}
+
+/**
+ * radar_power
+ */
+static NO_INLINE void radar_power(const q15_t *src, uint32_t *dst, unsigned int n)
+{
+	for (unsigned int i = 0; i < n; i++) {
+		int32_t re = src[2 * i];
+		int32_t im = src[2 * i + 1];
+		dst[i] = (uint32_t) (re * re) + (uint32_t) (im * im);
+	}
+}
+
+/**
+ * radar_mag_test
+ */
+static NO_INLINE void radar_mag_test(void)
+{
+	static const q15_t samples[][2] = {
+		{0, 0}, {1, 0}, {1, 1}, {2, 0}, {3, 4}, {255, 255}, {256, 256},
+		{32767, 32767}, {-32768, -32768}
+	};
+	const unsigned int n = sizeof(samples) / sizeof(samples[0]);
+	q15_t *mag = radar_buf.q15.mag;
+	q15_t *sq = radar_buf.q15.sq;
+	uint32_t *power = radar_buf.q15.power;
+
+	memcpy(radar_buf.q15.out, samples, sizeof(samples));
+	arm_cmplx_mag_q15(radar_buf.q15.out, mag, n);
+	arm_cmplx_mag_squared_q15(radar_buf.q15.out, sq, n);
+	radar_power(radar_buf.q15.out, power, n);
+	msg(INF, "DSP MAG: re im mag sq power\n");
+	for (unsigned int i = 0; i < n; i++) {
+		msg(INF, "M %d %d %d %d %u\n", (int) samples[i][0], (int) samples[i][1],
+		    (int) mag[i], (int) sq[i], (unsigned int) power[i]);
+	}
+}
+
+/**
+ * radar_test_f32
+ */
+static NO_INLINE void radar_test_f32(unsigned int n, unsigned int first, unsigned int last)
+{
+	const q15_t *samples = radar_ref.data.samples;
+	float32_t *ref = radar_ref.data.spectrum;
+	struct radar_result *r = &radar_ref.data.result;
+	float max_f = -1.0F;
+
+	for (unsigned int i = 0; i < n; i++) {
+		radar_buf.f32.in[i] = (float32_t) samples[i];
+	}
+	arm_rfft_fast_f32(&radar_ref.data.fft.f32, radar_buf.f32.in, radar_buf.f32.out, 0);
+	/* F32 uses packed DC/Nyquist. Convert to explicit pairs in Q15 integer units. */
+	ref[0] = radar_buf.f32.out[0] / n;
+	ref[1] = 0.0F;
+	ref[n] = radar_buf.f32.out[1] / n;
+	ref[n + 1] = 0.0F;
+	for (unsigned int i = 2; i < n; i++) {
+		ref[i] = radar_buf.f32.out[i] / n;
+	}
+	for (unsigned int i = first; i <= last; i++) {
+		float p = ref[2 * i] * ref[2 * i] + ref[2 * i + 1] * ref[2 * i + 1];
+		if (p > max_f) {
+			max_f = p;
+			r->peak_f = i;
+		}
+	}
+}
+
+/**
+ * radar_test_q31
+ */
+static NO_INLINE void radar_test_q31(unsigned int n, unsigned int first, unsigned int last)
+{
+	const q15_t *samples = radar_ref.data.samples;
+	const float32_t *ref = radar_ref.data.spectrum;
+	struct radar_result *r = &radar_ref.data.result;
+	float max_31 = -1.0F;
+
+	for (unsigned int i = 0; i < n; i++) {
+		radar_buf.q31.in[i] = (q31_t) samples[i] * 65536;
+	}
+	arm_rfft_q31(&radar_ref.data.fft.q31, radar_buf.q31.in, radar_buf.q31.out);
+	for (unsigned int i = 0; i <= n / 2; i++) {
+		float re = radar_buf.q31.out[2 * i] * (1.0F / 65536.0F);
+		float im = radar_buf.q31.out[2 * i + 1] * (1.0F / 65536.0F);
+		float p = re * re + im * im;
+		float e = fmaxf(fabsf(re - ref[2 * i]), fabsf(im - ref[2 * i + 1]));
+		if (e > r->err31) {
+			r->err31 = e;
+		}
+		if (i >= first && i <= last && p > max_31) {
+			max_31 = p;
+			r->peak_31 = i;
+		}
+	}
+}
+
+/**
+ * radar_test_q15
+ */
+static NO_INLINE void radar_test_q15(unsigned int n, unsigned int first, unsigned int last)
+{
+	const q15_t *samples = radar_ref.data.samples;
+	const float32_t *ref = radar_ref.data.spectrum;
+	struct radar_result *r = &radar_ref.data.result;
+	uint32_t max_15 = 0;
+	int max_mag = -1;
+
+	r->peak_15 = first;
+	memcpy(radar_buf.q15.in, samples, n * sizeof(*samples));
+	arm_rfft_q15(&radar_ref.data.fft.q15, radar_buf.q15.in, radar_buf.q15.out);
+	/* Process the SENSE bins and the Nyquist bin separately. */
+	arm_cmplx_mag_q15(radar_buf.q15.out, radar_buf.q15.mag, n / 2);
+	arm_cmplx_mag_squared_q15(radar_buf.q15.out, radar_buf.q15.sq, n / 2);
+	radar_power(radar_buf.q15.out, radar_buf.q15.power, n / 2);
+	arm_cmplx_mag_q15(radar_buf.q15.out + n, radar_buf.q15.mag + n / 2, 1);
+	arm_cmplx_mag_squared_q15(radar_buf.q15.out + n, radar_buf.q15.sq + n / 2, 1);
+	radar_power(radar_buf.q15.out + n, radar_buf.q15.power + n / 2, 1);
+	for (unsigned int i = 0; i <= n / 2; i++) {
+		uint32_t p = radar_buf.q15.power[i];
+		float e = fmaxf(fabsf(radar_buf.q15.out[2 * i] - ref[2 * i]),
+				fabsf(radar_buf.q15.out[2 * i + 1] - ref[2 * i + 1]));
+		if (e > r->err15) {
+			r->err15 = e;
+		}
+		if (i >= first && i <= last) {
+			if (p > max_15) {
+				max_15 = p;
+				r->peak_15 = i;
+			}
+			if (radar_buf.q15.mag[i] > max_mag) {
+				max_mag = radar_buf.q15.mag[i];
+				r->peak_mag = i;
+			}
+		}
+		if (radar_buf.q15.sq[i] != (q15_t) (p >> 17) ||
+		    fabsf(radar_buf.q15.mag[i] - 0.5F * sqrtf((float) p)) > 1.1F) {
+			r->bad = 1;
+		}
+	}
+}
+
+/**
+ * radar_report
+ */
+static NO_INLINE void radar_report(unsigned int n, const struct radar_case *test, unsigned int k)
+{
+	const float32_t *ref = radar_ref.data.spectrum;
+	const struct radar_result *r = &radar_ref.data.result;
+
+	msg(INF, "D %u %s %08X %u %d,%d %d %d %u %d,%d %u/%u %u/%u/%u/%u%s\n",
+	    n, test->name, (unsigned int) r->hash, k, (int) radar_buf.q15.out[2 * k],
+	    (int) radar_buf.q15.out[2 * k + 1], (int) radar_buf.q15.mag[k], (int) radar_buf.q15.sq[k],
+	    (unsigned int) radar_buf.q15.power[k],
+	    (int) (ref[2 * k] * 1000.0F + (ref[2 * k] >= 0.0F ? 0.5F : -0.5F)),
+	    (int) (ref[2 * k + 1] * 1000.0F + (ref[2 * k + 1] >= 0.0F ? 0.5F : -0.5F)),
+	    (unsigned int) (r->err15 * 1000.0F + 0.5F),
+	    (unsigned int) (r->err31 * 100000.0F + 0.5F),
+	    r->peak_mag, r->peak_15, r->peak_31, r->peak_f,
+	    r->bad ? " !" : "");
+}
+
+/**
+ * radar_test_case
+ */
+static NO_INLINE int radar_test_case(unsigned int n, const struct radar_case *test)
+{
+	const float32_t *ref = radar_ref.data.spectrum;
+	struct radar_result *r = &radar_ref.data.result;
+	unsigned int k = test->kind == RADAR_NYQUIST ? n / 2 : test->bin8 / 8U;
+	unsigned int first = test->kind == RADAR_TONE ? 12 : 0;
+	unsigned int last = test->kind == RADAR_TONE ? 63 : n / 2;
+
+	memset(r, 0, sizeof(*r));
+	r->hash = radar_make_input(n, test, 0x0c00U);
+	radar_test_f32(n, first, last);
+	radar_test_q31(n, first, last);
+	radar_test_q15(n, first, last);
+	if (test->kind != RADAR_TONE) {
+		float expected = 0.0F;
+		if (test->kind == RADAR_DC || test->kind == RADAR_NYQUIST) {
+			expected = 8192.0F;
+		} else if (test->kind == RADAR_IMPULSE) {
+			expected = 32767.0F / n;
+		}
+		for (unsigned int i = 0; i <= n / 2; i++) {
+			float re = test->kind == RADAR_IMPULSE || i == k ? expected : 0.0F;
+			if (fabsf(ref[2 * i] - re) > 0.01F || fabsf(ref[2 * i + 1]) > 0.01F) {
+				r->bad = 1;
+			}
+		}
+	}
+	/* Weak signals are diagnostic, not peak-detection pass/fail tests. */
+	if (r->err15 > 16.0F || r->err31 > 0.1F ||
+	    (test->kind == RADAR_TONE && test->amp >= 64 &&
+	     (r->peak_15 != k || r->peak_31 != k || r->peak_f != k))) {
+		r->bad = 1;
+	}
+	radar_report(n, test, k);
+	return (r->bad);
+}
+
+#if CMSIS_DSP_RADAR_BENCH == 1
+/**
+ * radar_bench_run
+ */
+static NO_INLINE TickType_t radar_bench_run(unsigned int n, enum radar_bench_op op, unsigned int rep)
+{
+	struct radar_fft *fft = &radar_ref.data.fft;
+	TickType_t start = xTaskGetTickCount();
+
+	for (unsigned int i = 0; i < rep; i++) {
+		switch (op) {
+		case RADAR_BENCH_F32 :
+			memcpy(radar_buf.f32.in, radar_ref.data.bench_f32, n * sizeof(float32_t));
+			arm_rfft_fast_f32(&fft->f32, radar_buf.f32.in, radar_buf.f32.out, 0);
+			break;
+		case RADAR_BENCH_Q31 :
+			memcpy(radar_buf.q31.in, radar_ref.data.bench_q31, n * sizeof(q31_t));
+			arm_rfft_q31(&fft->q31, radar_buf.q31.in, radar_buf.q31.out);
+			break;
+		case RADAR_BENCH_Q15 :
+			memcpy(radar_buf.q15.in, radar_ref.data.samples, n * sizeof(q15_t));
+			arm_rfft_q15(&fft->q15, radar_buf.q15.in, radar_buf.q15.out);
+			break;
+		case RADAR_BENCH_MAG :
+			arm_cmplx_mag_q15(radar_buf.q15.out, radar_buf.q15.mag, n / 2);
+			break;
+		case RADAR_BENCH_SQ :
+			arm_cmplx_mag_squared_q15(radar_buf.q15.out, radar_buf.q15.sq, n / 2);
+			break;
+		case RADAR_BENCH_POWER :
+			radar_power(radar_buf.q15.out, radar_buf.q15.power, n / 2);
+			break;
+		}
+		/* Compiler barrier only: retain every iteration even with LTO. */
+		__asm__ volatile ("" ::: "memory");
+	}
+	return ((TickType_t) (xTaskGetTickCount() - start));
+}
+
+/**
+ * radar_bench_report
+ */
+static NO_INLINE void radar_bench_report(unsigned int n, enum radar_bench_op op, const char *name)
+{
+	unsigned int rep = RADAR_BENCH_FIRST_REP;
+	TickType_t ticks;
+
+	for (;;) {
+		/* Give other tasks a scheduling opportunity outside the measurement. */
+		vTaskDelay(1);
+		ticks = radar_bench_run(n, op, rep);
+		if (ticks >= RADAR_BENCH_MIN_TICKS || rep >= RADAR_BENCH_MAX_REP) {
+			break;
+		}
+		rep *= 2;
+	}
+	msg(INF, "T %u %s rep=%u ticks=%u%s\n", n, name, rep, (unsigned int) ticks,
+	    ticks < RADAR_BENCH_MIN_TICKS ? " lowres" : "");
+}
+
+/**
+ * radar_bench_profile
+ */
+static NO_INLINE void radar_bench_profile(unsigned int n)
+{
+	static const struct radar_case test = {"O512", RADAR_TONE, 512, RADAR_OFF_BIN8};
+	const q15_t *samples = radar_ref.data.samples;
+
+	/* Reuse the reference spectrum storage after all numerical comparisons. */
+	radar_make_input(n, &test, 0x0c00U);
+	for (unsigned int i = 0; i < n; i++) {
+		radar_ref.data.bench_f32[i] = (float32_t) samples[i];
+	}
+	radar_bench_report(n, RADAR_BENCH_F32, "F32+copy");
+	for (unsigned int i = 0; i < n; i++) {
+		radar_ref.data.bench_q31[i] = (q31_t) samples[i] * 65536;
+	}
+	radar_bench_report(n, RADAR_BENCH_Q31, "Q31+copy");
+	/* Q15 FFT must run last, leaving a valid spectrum for the magnitude tests. */
+	radar_bench_report(n, RADAR_BENCH_Q15, "Q15+copy");
+	radar_bench_report(n, RADAR_BENCH_MAG, "MAG");
+	radar_bench_report(n, RADAR_BENCH_SQ, "SQ");
+	radar_bench_report(n, RADAR_BENCH_POWER, "POWER");
+}
+#endif
+
+/**
+ * radar_test_profile
+ */
+static NO_INLINE int radar_test_profile(unsigned int n)
+{
+	static const struct radar_case cases[] = {
+		{"Z", RADAR_ZERO, 0, 0}, {"DC", RADAR_DC, 0, 0},
+		{"I", RADAR_IMPULSE, 0, 0}, {"NY", RADAR_NYQUIST, 0, 0},
+		{"A1", RADAR_TONE, 1, RADAR_ON_BIN8}, {"A2", RADAR_TONE, 2, RADAR_ON_BIN8},
+		{"A4", RADAR_TONE, 4, RADAR_ON_BIN8}, {"A8", RADAR_TONE, 8, RADAR_ON_BIN8},
+		{"A64", RADAR_TONE, 64, RADAR_ON_BIN8},
+		{"A2047", RADAR_TONE, 2047, RADAR_ON_BIN8}, {"O1", RADAR_TONE, 1, RADAR_OFF_BIN8},
+		{"O512", RADAR_TONE, 512, RADAR_OFF_BIN8}
+	};
+	struct radar_fft *fft = &radar_ref.data.fft;
+	arm_status a, b, c;
+	int bad = 0;
+
+	if (n == 256) {
+		a = arm_rfft_init_256_q15(&fft->q15, 0, 1);
+		b = arm_rfft_init_256_q31(&fft->q31, 0, 1);
+		c = arm_rfft_fast_init_256_f32(&fft->f32);
+	} else {
+		a = arm_rfft_init_512_q15(&fft->q15, 0, 1);
+		b = arm_rfft_init_512_q31(&fft->q31, 0, 1);
+		c = arm_rfft_fast_init_512_f32(&fft->f32);
+	}
+	if (a != ARM_MATH_SUCCESS || b != ARM_MATH_SUCCESS || c != ARM_MATH_SUCCESS) {
+		msg(INF, "DSP INIT FAIL N=%u: %d/%d/%d\n", n, (int) a, (int) b, (int) c);
+		return (-4);
+	}
+	for (unsigned int i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		bad += radar_test_case(n, &cases[i]);
+	}
+#if CMSIS_DSP_RADAR_BENCH == 1
+	radar_bench_profile(n);
+#endif
+	return (bad);
+}
+
+/**
+ * radar_fft_test
+ */
+static NO_INLINE int radar_fft_test(void)
+{
+	int bad = 0;
+	unsigned int dsp = 0, fp = 0, fast = 0, unroll = 0, hard = 0;
+
+#if defined(ARM_MATH_DSP)
+	dsp = 1;
+#endif
+#if defined(__ARM_FP)
+	fp = __ARM_FP;
+#endif
+#if defined(__FAST_MATH__)
+	fast = 1;
+#endif
+#if defined(ARM_MATH_LOOPUNROLL)
+	unroll = 1;
+#endif
+#if defined(__ARM_PCS_VFP)
+	hard = 1;
+#endif
+	msg(INF, "DSP-TEST-01A: DSP=%u FP=0x%X hard=%u fast=%u unroll=%u\n",
+	    dsp, fp, hard, fast, unroll);
+	msg(INF, "DSP RAM: work=%u ref=%u (shared legacy buffers)\n",
+	    (unsigned int) sizeof(radar_buf), (unsigned int) sizeof(radar_ref));
+#if CMSIS_DSP_RADAR_BENCH == 1
+	msg(INF, "DSP TIME: tick_hz=%u (elapsed RTOS ticks; FFT includes copy)\n",
+	    (unsigned int) configTICK_RATE_HZ);
+#endif
+	radar_mag_test();
+	msg(INF, "D N case hash k re,im mag sq power F32m e15x1e3/e31x1e5 pkM/P/31/F\n");
+	for (unsigned int n = 256; n <= RADAR_N; n *= 2) {
+		int ret = radar_test_profile(n);
+		if (ret < 0) {
+			return (ret);
+		}
+		bad += ret;
+	}
+	msg(INF, "DSP-TEST-01A: END bad=%d\n", bad);
+	return (bad ? -5 : 0);
+}
+#if CMSIS_DSP_RADAR_PIPE_TEST == 1
+/**
+ * pipe_report_delay
+ */
+static void pipe_report_delay(void)
+{
+#if CMSIS_DSP_RADAR_PIPE_REPORT_DELAY_MS > 0
+	/* Let the lower-priority terminal task drain queued reports. */
+	vTaskDelay(pdMS_TO_TICKS(CMSIS_DSP_RADAR_PIPE_REPORT_DELAY_MS) + 1U);
+#endif
+}
+
+/**
+ * pipe_power31
+ */
+static uint64_t pipe_power31(q31_t re, q31_t im)
+{
+	return ((uint64_t) ((int64_t) re * re) + (uint64_t) ((int64_t) im * im));
+}
+
+/**
+ * pipe_adc
+ */
+static NO_INLINE uint32_t pipe_adc(unsigned int n, const struct pipe_case *test, unsigned int chirp, uint32_t hash)
+{
+	uint32_t rng = 0x3e5a91c7U + chirp;
+	uint16_t *raw = radar_ref.pipe.raw;
+
+	for (unsigned int i = 0; i < n; i++) {
+		unsigned int phase_a = i * (test->bin_a * 4096U / n) + chirp * 4096U + 3072U;
+		unsigned int phase_b = i * (test->bin_b * 4096U / n) + chirp * 12288U + 8192U;
+		int32_t a = arm_cos_q15((q15_t) (phase_a & 32767U));
+		int32_t b = arm_cos_q15((q15_t) (phase_b & 32767U));
+		int32_t v = 2048 + ((a * test->amp_a + b * test->amp_b + 16384) >> 15);
+		rng = rng * 1664525U + 1013904223U;
+		v += ((int32_t) (rng >> 16) * (2 * test->noise + 1) >> 16) - test->noise;
+		if (v < 0) {
+			v = 0;
+		} else if (v > 4095) {
+			v = 4095;
+		}
+		raw[i] = (uint16_t) v;
+		hash = (hash ^ raw[i]) * 16777619U;
+	}
+	return (hash);
+}
+
+/**
+ * pipe_window
+ */
+static NO_INLINE void pipe_window(unsigned int n, enum pipe_mode mode)
+{
+	for (unsigned int i = 0; i < n; i++) {
+		float w = 0.54F - 0.46F * cosf(2.0F * 3.14159265F * i / (n - 1));
+		if (mode == PIPE_F32) {
+			radar_buf.pipe.f32.win[i] = w;
+		} else if (mode == PIPE_Q31_POWER) {
+			/* 2147483647 rounds up in float32; avoid an out-of-range cast. */
+			radar_buf.pipe.q31.win[i] = w >= 1.0F ? INT32_MAX : (q31_t) (w * 2147483648.0F);
+		} else {
+			radar_buf.pipe.q15.win[i] = (q15_t) (w * 32767.0F);
+		}
+	}
+}
+
+/**
+ * pipe_pre31
+ */
+static NO_INLINE void pipe_pre31(unsigned int n, int32_t sum)
+{
+	/* N divides the scale exactly. The centered input is strictly below half scale. */
+	int32_t mean = sum * (PIPE_Q31_SCALE / (int32_t) n);
+
+	for (unsigned int i = 0; i < n; i++) {
+		int32_t v = (int32_t) radar_ref.pipe.raw[i] * PIPE_Q31_SCALE - mean;
+		int64_t p = (int64_t) v * radar_buf.pipe.q31.win[i];
+		radar_buf.pipe.q31.in[i] = (q31_t) ((p + (INT64_C(1) << 30)) >> 31);
+	}
+}
+
+/**
+ * pipe_chirp
+ */
+static NO_INLINE void pipe_chirp(unsigned int n, unsigned int shift, enum pipe_mode mode)
+{
+	const uint16_t *raw = radar_ref.pipe.raw;
+	struct radar_fft *fft = &radar_ref.pipe.fft;
+	int32_t sum = 0;
+
+	for (unsigned int i = 0; i < n; i++) {
+		sum += raw[i];
+	}
+	if (mode == PIPE_F32) {
+		float mean = (float) sum / n;
+		float scale = 1.0F / n;
+		for (unsigned int i = 0; i < n; i++) {
+			radar_buf.pipe.f32.in[i] = (raw[i] - mean) * radar_buf.pipe.f32.win[i];
+		}
+		arm_rfft_fast_f32(&fft->f32, radar_buf.pipe.f32.in, radar_buf.pipe.f32.out, 0);
+		for (unsigned int i = 0; i < n / 2; i++) {
+			float re = radar_buf.pipe.f32.out[2 * i] * scale;
+			float im = i ? radar_buf.pipe.f32.out[2 * i + 1] * scale : 0.0F;
+			radar_ref.pipe.acc.f[i] += re * re + im * im;
+		}
+	} else if (mode == PIPE_Q31_POWER) {
+		pipe_pre31(n, sum);
+		arm_rfft_q31(&fft->q31, radar_buf.pipe.q31.in, radar_buf.pipe.q31.out);
+		for (unsigned int i = 0; i < n / 2; i++) {
+			uint64_t p = pipe_power31(radar_buf.pipe.q31.out[2 * i], radar_buf.pipe.q31.out[2 * i + 1]);
+			/* Average before accumulation: even 2^63 per chirp cannot overflow the sum. */
+			radar_ref.pipe.acc.u[i] += p >> shift;
+		}
+	} else {
+		/* Preserve the production SENSE-01A preprocessing for the baseline. */
+		int32_t avg = sum / (int32_t) n;
+		for (unsigned int i = 0; i < n; i++) {
+			int32_t v = (raw[i] - avg) * 8;
+			if (v > 32767) {
+				v = 32767;
+			} else if (v < -32768) {
+				v = -32768;
+			}
+			radar_buf.pipe.q15.in[i] = (q15_t) ((v * radar_buf.pipe.q15.win[i] + (1 << 14)) >> 15);
+		}
+		arm_rfft_q15(&fft->q15, radar_buf.pipe.q15.in, radar_buf.pipe.q15.out);
+		if (mode == PIPE_Q15_MAG) {
+			arm_cmplx_mag_q15(radar_buf.pipe.q15.out, radar_buf.pipe.q15.mag, n / 2);
+			for (unsigned int i = 0; i < n / 2; i++) {
+				radar_ref.pipe.acc.m[i] += (q31_t) radar_buf.pipe.q15.mag[i];
+			}
+		} else {
+			for (unsigned int i = 0; i < n / 2; i++) {
+				int32_t re = radar_buf.pipe.q15.out[2 * i];
+				int32_t im = radar_buf.pipe.q15.out[2 * i + 1];
+				radar_ref.pipe.acc.u[i] += (uint32_t) (re * re) + (uint32_t) (im * im);
+			}
+		}
+	}
+}
+
+/**
+ * pipe_frame
+ */
+static NO_INLINE uint32_t pipe_frame(unsigned int n, unsigned int shift, enum pipe_mode mode,
+				    const struct pipe_case *test)
+{
+	uint32_t hash = 2166136261U;
+	unsigned int chirps = 1U << shift;
+
+	if (mode == PIPE_F32) {
+		memset(radar_ref.pipe.acc.f, 0, n / 2 * sizeof(float32_t));
+	} else if (mode == PIPE_Q15_MAG) {
+		memset(radar_ref.pipe.acc.m, 0, n / 2 * sizeof(q31_t));
+	} else {
+		memset(radar_ref.pipe.acc.u, 0, n / 2 * sizeof(uint64_t));
+	}
+	for (unsigned int j = 0; j < chirps; j++) {
+		if (test) {
+			hash = pipe_adc(n, test, j, hash);
+		}
+		pipe_chirp(n, shift, mode);
+	}
+	for (unsigned int i = 0; i < n / 2; i++) {
+		if (mode == PIPE_F32) {
+			radar_ref.pipe.acc.f[i] *= 1.0F / chirps;
+		} else if (mode == PIPE_Q15_MAG) {
+			radar_ref.pipe.acc.m[i] /= (q31_t) chirps;
+		} else if (mode == PIPE_Q15_POWER) {
+			/* Exact conversion of the sum to mean ADC power x1024. */
+			radar_ref.pipe.acc.u[i] <<= 4U - shift;
+		}
+	}
+	return (hash);
+}
+
+/**
+ * pipe_level
+ */
+static uint64_t pipe_level(enum pipe_mode mode, unsigned int k)
+{
+	uint64_t p = 0;
+
+	switch (mode) {
+	case PIPE_F32 :
+		return ((uint64_t) (radar_ref.pipe.acc.f[k] * 1024.0F + 0.5F));
+	case PIPE_Q15_MAG :
+		/* CMSIS magnitude is half the complex length; x8 ADC scaling. */
+		p = (uint64_t) radar_ref.pipe.acc.m[k];
+		return (p * p * 64U);
+	case PIPE_Q15_POWER :
+		return (radar_ref.pipe.acc.u[k]);
+	case PIPE_Q31_POWER :
+		/* x2^18 ADC scaling, normalized FFT, report ADC LSB^2 x1024. */
+		p = radar_ref.pipe.acc.u[k];
+		return ((p + (UINT64_C(1) << 25)) >> 26);
+	}
+	return (0);
+}
+
+/**
+ * pipe_report
+ */
+static NO_INLINE int pipe_report(unsigned int n, const struct pipe_case *test, enum pipe_mode mode, uint32_t hash)
+{
+	static const char *const names[] = {"F32", "M15", "P15", "P31"};
+	uint64_t max = 0, max2 = 0, err = 0, a, b;
+	unsigned int peak = PIPE_FIRST, peak2 = PIPE_FIRST;
+	unsigned int k1 = test->bin_a / 8, k2 = test->bin_b / 8;
+	int bad = 0;
+
+	for (unsigned int k = PIPE_FIRST; k <= PIPE_LAST; k++) {
+		uint64_t p = pipe_level(mode, k);
+		if (p > max) {
+			max = p;
+			peak = k;
+		}
+		if (mode == PIPE_F32) {
+			radar_ref.pipe.ref[k - PIPE_FIRST] = p;
+		} else {
+			uint64_t ref = radar_ref.pipe.ref[k - PIPE_FIRST];
+			uint64_t e = p > ref ? p - ref : ref - p;
+			if (e > err) {
+				err = e;
+			}
+			if (mode == PIPE_Q31_POWER && e > 3U + ref / 10000U) {
+				bad = 1;
+			}
+		}
+	}
+	for (unsigned int k = PIPE_FIRST; k <= PIPE_LAST; k++) {
+		uint64_t p = pipe_level(mode, k);
+		if ((k + 2 < peak || k > peak + 2) && p > max2) {
+			max2 = p;
+			peak2 = k;
+		}
+	}
+	a = pipe_level(mode, k1);
+	b = pipe_level(mode, k2);
+	/* The reported cases have bounded amplitudes; print without 64-bit printf support. */
+	if (a > UINT32_MAX || b > UINT32_MAX || max > UINT32_MAX || max2 > UINT32_MAX || err > UINT32_MAX) {
+		msg(INF, "P %u %s %s report overflow\n", n, test->name, names[mode]);
+		return (1);
+	}
+	msg(INF, "P %u %s %s %08X pk=%u/%u p=%u/%u a/b=%u/%u e=%u%s\n", n, test->name, names[mode],
+	    (unsigned int) hash, peak, peak2, (unsigned int) max, (unsigned int) max2,
+	    (unsigned int) a, (unsigned int) b, (unsigned int) err, bad ? " !" : "");
+	if (test->amp_b && mode == PIPE_Q31_POWER) {
+		msg(INF, "B %u %s %u:%u %u:%u %u:%u %u:%u %u:%u\n", n, test->name,
+		    k2 - 2, (unsigned int) pipe_level(mode, k2 - 2), k2 - 1, (unsigned int) pipe_level(mode, k2 - 1),
+		    k2, (unsigned int) b, k2 + 1, (unsigned int) pipe_level(mode, k2 + 1),
+		    k2 + 2, (unsigned int) pipe_level(mode, k2 + 2));
+	}
+	return (bad);
+}
+
+/**
+ * pipe_edges
+ */
+static NO_INLINE int pipe_edges(unsigned int n)
+{
+	int bad = 0;
+	volatile q31_t edge = INT32_MIN;
+	uint64_t p = pipe_power31(edge, edge);
+	uint64_t sum = 0;
+
+	for (unsigned int j = 0; j < 8; j++) {
+		sum += p >> 3;
+	}
+	if (p != (UINT64_C(1) << 63) || sum != p) {
+		bad++;
+	}
+	msg(INF, "E %u power=%08X%08X avg8=%08X%08X\n", n, (unsigned int) (p >> 32), (unsigned int) p,
+	    (unsigned int) (sum >> 32), (unsigned int) sum);
+	pipe_window(n, PIPE_Q31_POWER);
+	for (unsigned int t = 0; t < 5; t++) {
+		int32_t adc_sum = 0;
+		int64_t dc = 0, ny = 0;
+		for (unsigned int i = 0; i < n; i++) {
+			uint16_t v = 4095;
+			if (t == 1) {
+				v = i & 1U ? 4095 : 0;
+			} else if (t == 2) {
+				v = i & 1U ? 0 : 4095;
+			} else if (t == 3) {
+				v = i == n / 2 ? 4095 : 0;
+			} else if (t == 4) {
+				v = i < n / 2 ? 0 : 4095;
+			}
+			radar_ref.pipe.raw[i] = v;
+			adc_sum += v;
+		}
+		pipe_pre31(n, adc_sum);
+		for (unsigned int i = 0; i < n; i++) {
+			int64_t v = radar_buf.pipe.q31.in[i];
+			dc += v;
+			ny += i & 1U ? -v : v;
+		}
+		dc /= n;
+		ny /= n;
+		arm_rfft_q31(&radar_ref.pipe.fft.q31, radar_buf.pipe.q31.in, radar_buf.pipe.q31.out);
+		int64_t ed = radar_buf.pipe.q31.out[0] - dc;
+		int64_t en = radar_buf.pipe.q31.out[n] - ny;
+		int fail = ed < -64 || ed > 64 || en < -64 || en > 64 ||
+			   radar_buf.pipe.q31.out[1] || radar_buf.pipe.q31.out[n + 1];
+		bad += fail;
+		msg(INF, "E %u raw=%u dc=%d/%d ny=%d/%d%s\n", n, t, (int) radar_buf.pipe.q31.out[0], (int) dc,
+		    (int) radar_buf.pipe.q31.out[n], (int) ny, fail ? " !" : "");
+	}
+	return (bad);
+}
+
+#if CMSIS_DSP_RADAR_BENCH == 1
+/**
+ * pipe_bench
+ */
+static NO_INLINE void pipe_bench(unsigned int n, unsigned int shift, enum pipe_mode mode, const char *name)
+{
+	static const struct pipe_case test = {"BENCH", 512, 64, RADAR_OFF_BIN8, 45U * 8U, 4};
+	unsigned int rep = 4;
+	TickType_t ticks;
+
+	pipe_window(n, mode);
+	pipe_adc(n, &test, 0, 2166136261U);
+	for (;;) {
+		vTaskDelay(1);
+		TickType_t start = xTaskGetTickCount();
+		for (unsigned int i = 0; i < rep; i++) {
+			pipe_frame(n, shift, mode, NULL);
+			__asm__ volatile ("" ::: "memory");
+		}
+		ticks = (TickType_t) (xTaskGetTickCount() - start);
+		if (ticks >= RADAR_BENCH_MIN_TICKS || rep >= 256U) {
+			break;
+		}
+		rep *= 2;
+	}
+	msg(INF, "U %u %s chirps=%u rep=%u ticks=%u%s\n", n, name, 1U << shift, rep, (unsigned int) ticks,
+	    ticks < RADAR_BENCH_MIN_TICKS ? " lowres" : "");
+}
+#endif
+
+/**
+ * pipe_profile
+ */
+static NO_INLINE int pipe_profile(unsigned int n)
+{
+	static const struct pipe_case cases[] = {
+		{"ZERO", 0, 0, RADAR_ON_BIN8, 45U * 8U, 0},
+		{"A1", 1, 0, RADAR_ON_BIN8, 45U * 8U, 0},
+		{"A2", 2, 0, RADAR_ON_BIN8, 45U * 8U, 0},
+		{"O1", 1, 0, RADAR_OFF_BIN8, 45U * 8U, 0},
+		{"A64", 64, 0, RADAR_ON_BIN8, 45U * 8U, 0},
+		{"CLOSE", 64, 32, RADAR_ON_BIN8, 39U * 8U, 0},
+		{"WEAK", 512, 2, RADAR_ON_BIN8, 45U * 8U, 0},
+		{"LEAK", 512, 2, RADAR_OFF_BIN8, 45U * 8U, 0},
+		{"NOISE", 64, 2, RADAR_ON_BIN8, 45U * 8U, 4},
+		{"MAX", 2047, 0, RADAR_ON_BIN8, 45U * 8U, 0}
+	};
+	struct radar_fft *fft = &radar_ref.pipe.fft;
+	unsigned int shift = n == 512 ? 3 : 2;
+	arm_status a, b, c;
+	int bad = 0;
+
+	if (n == 256) {
+		a = arm_rfft_init_256_q15(&fft->q15, 0, 1);
+		b = arm_rfft_init_256_q31(&fft->q31, 0, 1);
+		c = arm_rfft_fast_init_256_f32(&fft->f32);
+	} else {
+		a = arm_rfft_init_512_q15(&fft->q15, 0, 1);
+		b = arm_rfft_init_512_q31(&fft->q31, 0, 1);
+		c = arm_rfft_fast_init_512_f32(&fft->f32);
+	}
+	if (a != ARM_MATH_SUCCESS || b != ARM_MATH_SUCCESS || c != ARM_MATH_SUCCESS) {
+		msg(INF, "DSP PIPE INIT FAIL N=%u: %d/%d/%d\n", n, (int) a, (int) b, (int) c);
+		return (-6);
+	}
+	bad += pipe_edges(n);
+	pipe_report_delay();
+	for (unsigned int j = 0; j < sizeof(cases) / sizeof(cases[0]); j++) {
+		uint32_t ref_hash = 0;
+		for (enum pipe_mode mode = PIPE_F32; mode <= PIPE_Q31_POWER; mode++) {
+			pipe_window(n, mode);
+			uint32_t hash = pipe_frame(n, shift, mode, &cases[j]);
+			if (mode == PIPE_F32) {
+				ref_hash = hash;
+			} else if (hash != ref_hash) {
+				msg(INF, "DSP PIPE INPUT FAIL N=%u case=%s mode=%d\n", n, cases[j].name, (int) mode);
+				bad++;
+			}
+			bad += pipe_report(n, &cases[j], mode, hash);
+		}
+		pipe_report_delay();
+	}
+#if CMSIS_DSP_RADAR_BENCH == 1
+	pipe_bench(n, shift, PIPE_Q15_MAG, "M15");
+	pipe_bench(n, shift, PIPE_Q15_POWER, "P15");
+	pipe_bench(n, shift, PIPE_Q31_POWER, "P31");
+	pipe_report_delay();
+#endif
+	return (bad);
+}
+
+/**
+ * pipe_test
+ */
+static NO_INLINE int pipe_test(void)
+{
+	int bad = 0;
+
+	msg(INF, "DSP-TEST-02: Q31 ADC x2^18, P=ADC LSB^2 x1024, ROI=12..63\n");
+	pipe_report_delay();
+	for (unsigned int n = 256; n <= RADAR_N; n *= 2) {
+		int ret = pipe_profile(n);
+		if (ret < 0) {
+			return (ret);
+		}
+		bad += ret;
+	}
+	msg(INF, "DSP-TEST-02: END bad=%d\n", bad);
+	return (bad ? -7 : 0);
+}
+#endif
+#endif
 #endif
